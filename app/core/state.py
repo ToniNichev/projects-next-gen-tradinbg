@@ -50,13 +50,14 @@ class TradingState:
         if self.position_side not in valid_sides:
             raise ValueError(f"position_side must be in {valid_sides}, got {self.position_side}")
         
-        # Validate stop loss and take profit when position is open
+        # 0 = none saved. It must not raise: the hourly check updates this
+        # state, so one such position would make every check fail.
         if self.position_open:
-            if self.stop_loss <= 0:
-                raise ValueError(f"stop_loss must be > 0 when position_open is True, got {self.stop_loss}")
-            
-            if self.take_profit <= 0:
-                raise ValueError(f"take_profit must be > 0 when position_open is True, got {self.take_profit}")
+            if self.stop_loss < 0:
+                raise ValueError(f"stop_loss must be >= 0 when position_open is True, got {self.stop_loss}")
+
+            if self.take_profit < 0:
+                raise ValueError(f"take_profit must be >= 0 when position_open is True, got {self.take_profit}")
 
 
 @dataclass

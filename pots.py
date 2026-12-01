@@ -1132,7 +1132,7 @@ class PotManager:
             stop = take = None
             if pos is not None:
                 stop = None if pos.stop_loss < pos.entry_price * _NO_STOP_FRACTION else float(pos.stop_loss)
-                take = None if pos.take_profit > pos.entry_price * 10 else float(pos.take_profit)
+                take = float(pos.take_profit) if 0 < pos.take_profit <= pos.entry_price * 10 else None
             sig = pot.last_signal
             net_in = self.net_in(pot)
             invested = pot.start_value + net_in

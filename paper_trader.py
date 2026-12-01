@@ -302,7 +302,7 @@ class PaperTrader:
             # Check exit conditions (order matters: stop loss checked first for safety)
             if current_price <= pos.stop_loss:
                 exit_reason = "stop_loss"
-            elif current_price >= pos.take_profit:
+            elif pos.take_profit > 0 and current_price >= pos.take_profit:  # 0 = no target saved
                 exit_reason = "take_profit"
             elif self.use_trailing_stop and current_price <= pos.trailing_stop:
                 exit_reason = "trailing_stop"
@@ -349,7 +349,7 @@ class PaperTrader:
             # A gap down through the stop fills at the open, not the stop
             return self._close_position(min(open_, stop), reason)
 
-        if high >= pos.take_profit:
+        if pos.take_profit > 0 and high >= pos.take_profit:
             # A gap up through the target fills at the open
             return self._close_position(max(open_, pos.take_profit), "take_profit")
 

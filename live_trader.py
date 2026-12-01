@@ -745,7 +745,38 @@ class LiveTrader:
             db_pos.id,
             stop_oid or "none",
         )
+        self._alert_if_restored_without_stop(position, db_pos.id)
         return position
+
+    # Row already alerted about (a start restores the position twice)
+    _no_stop_alerted_row = None
+
+    def _alert_if_restored_without_stop(self, position: LivePosition, row_id) -> None:
+        """A restored position with no stop saved at all sits unprotected, and
+        nothing else says so. Trend Hold's "no stop" is a tiny price, not
+        zero, so it doesn't count. No stop is placed here: the right price
+        isn't known."""
+        if self.mode != TradingMode.LIVE or position.side != "long":
+            return
+        if self._effective_protective_trigger(position) > 0 or self._no_stop_alerted_row == row_id:
+            return
+        self._no_stop_alerted_row = row_id
+        self.logger.critical(
+            "Restored position row %s has no stop saved: %.8f @ $%.2f is unprotected.",
+            row_id, position.amount, position.entry_price,
+        )
+        try:
+            from notify import send_notification
+
+            send_notification(
+                "🚨 Position has no stop",
+                f"{self.config.symbol}{f' ({self.pot})' if self.pot else ''}: the saved position "
+                f"({position.amount:.8f} bought at ${position.entry_price:,.2f}) has no stop price, "
+                "so nothing sells it if the price falls. Check it on the dashboard.",
+                severity="critical",
+            )
+        except Exception:
+            pass
 
     def _save_position_to_db(self, position: LivePosition) -> None:
         """Insert a new open position row and remember its id."""
@@ -2320,7 +2351,7 @@ class LiveTrader:
 
             if current_price <= pos.stop_loss:
                 exit_reason = "stop_loss"
-            elif current_price >= pos.take_profit:
+            elif pos.take_profit > 0 and current_price >= pos.take_profit:  # 0 = no target saved
                 exit_reason = "take_profit"
             elif self.config.use_trailing_stop and current_price <= pos.trailing_stop:
                 exit_reason = "trailing_stop"

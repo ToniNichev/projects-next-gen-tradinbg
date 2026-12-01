@@ -6,6 +6,7 @@ settings a pot trades real money with.
 """
 
 import threading
+from types import SimpleNamespace
 
 import pytest
 
@@ -65,7 +66,7 @@ def test_each_pot_lists_only_the_settings_it_uses(client):
     assert band["unit"] == "%" and band["value"] == pytest.approx(1.0)
     atr = next(f for f in by["intraday"]["settings"] if f["key"] == "atr_stop_multiplier")
     assert atr["also"] == ["Manual"]
-    assert any("RSI below" in r for r in by["intraday"]["rules"])
+    assert any("RSI (14 hours) below 30" in r for r in by["intraday"]["rules"])
     assert "Trend Hold" not in " ".join(data["unused_strategies"])
 
 
@@ -205,3 +206,131 @@ def test_every_setting_has_a_longer_explanation(client):
             assert f["more"] and all(isinstance(t, str) and t for t in f["more"]), f["key"]
     # Shared text (the RSI+BB stop uses the general stop's explanation)
     assert pot_settings.more_of("strategy_rsi_bb_stop_loss_pct") == pot_settings.more_of("stop_loss_pct")
+
+
+# --- the text for BTC a pot holds comes from the position, not the settings ---
+
+def held(stop, target, entry=100000.0, **extra):
+    return SimpleNamespace(entry_price=entry, stop_loss=stop, take_profit=target,
+                           trailing_stop=0.0, amount=0.01, side="long", **extra)
+
+
+def rules_of(c, name):
+    r = c.get("/api/pot-strategies")
+    assert r.status_code == 200, r.get_json()
+    return " ".join(next(p for p in r.get_json()["pots"] if p["name"] == name)["rules"])
+
+
+def give_signal(monkeypatch, pot, price=100000.0, **indicators):
+    """A last signal with these indicators, and the same live price."""
+    from app.api import strategies as api
+    monkeypatch.setattr(api, "_current_price", lambda: price)
+    pot.last_signal = SimpleNamespace(price=price, indicators=indicators, info={})
+
+
+def test_trend_stop_is_the_one_saved_at_the_buy(client):
+    c, db, pots, rsi, trend = client
+    trend.emergency_stop_pct = 0.05  # changed after the buy
+    pots.get(POT_TREND).trader.open_position = held(90000.0, 1e7)
+    text = rules_of(c, "trend")
+    assert "its stop is $90,000" in text
+    assert "$95,000" not in text
+    assert "For the next buy: emergency stop 5% below" in text
+
+
+def test_trend_bought_without_a_stop_is_not_shown_as_protected(client):
+    c, db, pots, rsi, trend = client
+    trend.emergency_stop_pct = 0.05
+    pots.get(POT_TREND).trader.open_position = held(0.1, 1e7)  # Trend Hold's "no stop" placeholder
+    text = rules_of(c, "trend")
+    assert "it has no stop" in text and "$95,000" not in text
+
+
+def test_trend_stop_stays_shown_after_the_setting_is_turned_off(client):
+    c, db, pots, rsi, trend = client
+    trend.emergency_stop_pct = 0.0
+    pots.get(POT_TREND).trader.open_position = held(90000.0, 1e7)
+    text = rules_of(c, "trend")
+    assert "its stop is $90,000" in text and "No stop:" not in text
+
+
+def test_trend_in_cash_describes_the_setting(client):
+    c, db, pots, rsi, trend = client
+    trend.emergency_stop_pct = 0.0
+    assert "No stop:" in rules_of(c, "trend")
+    trend.emergency_stop_pct = 0.05
+    text = rules_of(c, "trend")
+    assert "Emergency stop 5% below" in text and "the moment" not in text
+
+
+def test_trend_is_checked_every_hour(client):
+    text = rules_of(client[0], "trend")
+    assert "Every hour" in text and "Once a day" not in text
+
+
+@pytest.mark.parametrize("name", ["trend", "intraday", "manual"])
+@pytest.mark.parametrize("missing", [None, 0.0])
+def test_missing_stop_and_target_dont_break_the_page(client, name, missing):
+    c, db, pots, *_ = client
+    pots.get(name).trader.open_position = held(missing, missing)
+    text = rules_of(c, name)
+    assert "it has no stop" in text and "$0" not in text
+    if name != "trend":
+        assert "it has no profit target" in text
+
+
+def test_intraday_held_levels_ignore_later_setting_changes(client):
+    c, db, pots, rsi, _ = client
+    pots.get(POT_INTRADAY).trader.open_position = held(98000.0, 101000.0)
+    rsi.take_profit_pct, rsi.stop_loss_pct, rsi.use_atr_stops = 0.07, 0.09, False
+    text = rules_of(c, "intraday")
+    assert "its target is $101,000 (checked every hour" in text and "its stop is $98,000" in text
+    assert "7%" not in text and "9% below" not in text
+
+
+def test_manual_held_levels_come_from_the_position(client):
+    c, db, pots, *_ = client
+    pots.get("manual").trader.open_position = held(95500.0, 104500.0)
+    text = rules_of(c, "manual")
+    assert "its stop is $95,500" in text and "its target is $104,500" in text
+
+
+def test_says_whether_a_stop_order_waits_on_the_exchange(client):
+    c, db, pots, *_ = client
+    trader = pots.get(POT_INTRADAY).trader
+    trader.open_position = held(98000.0, 101000.0, exchange_stop_order_id="123")
+    assert "a stop-limit order waiting on Binance.US" in rules_of(c, "intraday")
+    trader.open_position = held(98000.0, 101000.0, exchange_stop_order_id=None)
+    assert "no stop order on the exchange" in rules_of(c, "intraday")
+
+
+def test_trailing_stop_counts_only_when_it_is_on(client):
+    c, db, pots, *_ = client
+    trader = pots.get(POT_INTRADAY).trader
+    trader.open_position = held(98000.0, 105000.0)
+    trader.open_position.trailing_stop = 99500.0
+    trader.use_trailing_stop = False
+    assert "its stop is $98,000" in rules_of(c, "intraday")
+    trader.use_trailing_stop = True
+    assert "its stop is $99,500" in rules_of(c, "intraday")
+
+
+def test_live_trader_trailing_setting_is_read_from_its_config():
+    pos = held(98000.0, 105000.0)
+    pos.trailing_stop = 99500.0
+    for on, expected in ((False, 98000.0), (True, 99500.0)):
+        trader = SimpleNamespace(config=SimpleNamespace(use_trailing_stop=on))
+        assert pot_settings._held_stop(pos, trader) == expected
+
+
+def test_example_buy_matches_the_strategy_and_is_left_out_above_the_middle_band(client, monkeypatch):
+    c, db, pots, rsi, _ = client
+    rsi.use_atr_stops, rsi.take_profit_pct, rsi.stop_loss_pct = False, 0.03, 0.02
+    pot = pots.get(POT_INTRADAY)
+    bands = dict(rsi=40.0, bb_lower=97000.0, bb_upper=105000.0)
+    give_signal(monkeypatch, pot, bb_middle=101000.0, **bands)
+    assert "would aim for $101,000 and stop at $98,000" in rules_of(c, "intraday")
+    give_signal(monkeypatch, pot, bb_middle=106000.0, **bands)
+    assert "would aim for $103,000" in rules_of(c, "intraday")
+    give_signal(monkeypatch, pot, bb_middle=99000.0, **bands)
+    assert "would aim for" not in rules_of(c, "intraday")

@@ -397,53 +397,176 @@ def _money(v):
     return f"${v:,.0f}"
 
 
-def _rule(pot, config, price) -> dict:
-    """How the pot decides, in plain words, plus what the numbers are right now."""
+def _cash(v):
+    return f"${v:,.2f}"
+
+
+# Below this share of the buy price a stop is a "no stop" placeholder, and above
+# this multiple a target is a "no target" one (same limits as pots.summary)
+_NO_STOP_FRACTION = 0.2
+_NO_TARGET_MULTIPLE = 10
+
+
+def _held_stop(pos, trader):
+    """The stop the bot really uses for a position (saved at the buy, and
+    raised by the trailing stop when that is on); None = no real stop."""
+    entry = float(pos.entry_price)
+    stop = float(getattr(pos, "stop_loss", None) or 0)
+    trailing_on = getattr(trader, "use_trailing_stop", None)
+    if trailing_on is None:
+        trailing_on = getattr(getattr(trader, "config", None), "use_trailing_stop", False)
+    if trailing_on:
+        stop = max(stop, float(getattr(pos, "trailing_stop", None) or 0))
+    return stop if stop >= entry * _NO_STOP_FRACTION else None
+
+
+def _held_target(pos):
+    """The profit target saved at the buy; None = no real target."""
+    target = float(getattr(pos, "take_profit", None) or 0)
+    return target if 0 < target <= float(pos.entry_price) * _NO_TARGET_MULTIPLE else None
+
+
+def _held_stop_words(pos, trader) -> str:
+    stop = _held_stop(pos, trader)
+    if stop is None:
+        return "it has no stop"
+    how = ("a stop-limit order waiting on Binance.US" if getattr(pos, "exchange_stop_order_id", None)
+           else "checked every hour; no stop order on the exchange")
+    return f"its stop is {_money(stop)} ({how})"
+
+
+def _held_target_words(pos) -> str:
+    target = _held_target(pos)
+    if target is None:
+        return "it has no profit target"
+    return f"its target is {_money(target)} (checked every hour, so it can sell at a different price)"
+
+
+def _held_words(pos, trader) -> str:
+    """What protects the BTC a pot holds now. Uses only what was saved with
+    the position: a setting changed after the buy doesn't move its levels."""
+    return (f"Its BTC now was bought at {_money(pos.entry_price)}: {_held_target_words(pos)}, "
+            f"and {_held_stop_words(pos, trader)}.")
+
+
+def _trend_stop_words(s, pos, trader) -> str:
+    setting = (f"Emergency stop {s.emergency_stop_pct * 100:g}% below the buy price"
+               if s.emergency_stop_pct else None)
+    if pos is None:
+        return (setting + ", set at each buy (live: a stop-limit order on Binance.US)." if setting else
+                "No stop: it rides out dips and exits only on its rule (the tested rule has none).")
+    text = f"Its BTC now was bought at {_money(pos.entry_price)}: {_held_stop_words(pos, trader)}."
+    if setting:
+        text += f" For the next buy: {setting[0].lower()}{setting[1:]}."
+    return text
+
+
+def _rule(pot, config, price, manager=None) -> dict:
+    """How the pot decides, in plain words, with the dollar amounts its
+    current settings mean right now, plus what the numbers are right now."""
     s = pot.strategy
     sig = getattr(pot, "last_signal", None)
     ind = getattr(sig, "indicators", None) or {}
     info = getattr(sig, "info", None) or {}
+    trader = getattr(pot, "trader", None)
+    cash = float(getattr(trader, "usdt_balance", 0) or 0)
+    pos = getattr(trader, "open_position", None)
+    price = price or (float(sig.price) if sig is not None and getattr(sig, "price", None) else None)
+    buys_today = None
+    if manager is not None and getattr(pot, "max_buys_per_day", 0):
+        try:
+            buys_today = manager.buys_today(pot)
+        except Exception:  # noqa: BLE001 - only a detail in the text
+            buys_today = None
     now: List[str] = []
     if s is None:
-        stop = (f"{config.atr_stop_multiplier:g} × an estimated swing (2% of the price) below"
-                if config.use_atr_stops else f"{config.stop_loss_pct * 100:g}% below")
-        return {"rules": [
+        if config.use_atr_stops:
+            stop = f"{config.atr_stop_multiplier:g} × an estimated swing (2% of the price) below"
+            stop_px = (lambda px: px - px * 0.02 * config.atr_stop_multiplier)
+        else:
+            stop = f"{config.stop_loss_pct * 100:g}% below"
+            stop_px = (lambda px: px * (1 - config.stop_loss_pct))
+        tp = config.take_profit_pct
+        rules = [
             "You decide when to buy and sell (Manual Trading on the dashboard). The bot never trades this pot.",
-            f"Each buy gets a stop {stop} the buy price, waiting on Binance.US, and a profit target "
-            f"{config.take_profit_pct * 100:g}% above it.",
-        ], "now": now}
+            f"Each buy gets a stop {stop} the buy price (live: a stop-limit order on Binance.US) and a profit target "
+            f"{tp * 100:g}% above it, checked every hour"
+            + (f": a buy at today's {_money(price)} would get a stop at {_money(stop_px(price))} "
+               f"and a target at {_money(price * (1 + tp))}." if price else "."),
+        ]
+        if pos is not None:
+            rules.append(_held_words(pos, trader) + " You can also sell it yourself.")
+        else:
+            rules.append(f"It has {_cash(cash)} in cash to buy with.")
+        return {"rules": rules, "now": now}
     if s.name == StrategyNames.TREND_HOLD:
         band = f"{s.band * 100:g}%"
-        rules = [
-            f"Once a day, compares BTC's daily close with its {s.ma_days}-day average.",
-            f"Buys (uses {getattr(s, 'position_size', 0.99) * 100:g}% of its cash) when the close is more than {band} above the average.",
-            f"Sells everything when the close is more than {band} below it. In between, it keeps what it has.",
-            ("No stop: it rides out dips and exits only on its rule (the tested rule has none)."
-             if not s.emergency_stop_pct else
-             f"Emergency stop {s.emergency_stop_pct * 100:g}% below the buy price."),
-        ]
+        size = getattr(s, "position_size", 0.99)
         avg = next((v for k, v in ind.items() if str(k).startswith("sma_")), None) or info.get("ma")
+        close = ind.get("daily_close")
+        buy_at = avg * (1 + s.band) if avg else None
+        sell_at = avg * (1 - s.band) if avg else None
+        rules = [
+            f"Every hour, compares BTC's last daily close (a new one comes at midnight UTC) with its "
+            f"{s.ma_days}-day average"
+            + (f": the last close was {_money(close)}, the average {_money(avg)}." if close and avg else "."),
+            f"Buys with {size * 100:g}% of its cash"
+            + (f" (about {_cash(cash * size)} now)" if pos is None and cash > 1 else "")
+            + f" when a close is more than {band} above the average"
+            + (f", now a close above {_money(buy_at)}." if buy_at else "."),
+            f"Sells everything when a close is more than {band} below it"
+            + (f", now below {_money(sell_at)}" if sell_at else "")
+            + ". In between, it keeps what it has.",
+            _trend_stop_words(s, pos, trader),
+        ]
         if avg:
-            now.append(f"{s.ma_days}-day average {_money(avg)}: buys above {_money(avg * (1 + s.band))}, "
-                       f"sells below {_money(avg * (1 - s.band))}")
+            now.append(f"{s.ma_days}-day average {_money(avg)}: buys above {_money(buy_at)}, "
+                       f"sells below {_money(sell_at)}")
+        if close and avg:
+            d = close / avg - 1
+            state = ("holding" if pos is not None else "in cash")
+            now.append(f"last daily close {_money(close)} is {abs(d) * 100:.1f}% "
+                       f"{'above' if d >= 0 else 'below'} the average ({state})")
         return {"rules": rules, "now": now}
     if s.name == StrategyNames.RSI_BB_MEAN_REVERSION:
-        stop = (f"{s.atr_stop_multiplier:g} × ATR (the average hourly swing) below the buy price"
-                if s.use_atr_stops else f"{s.stop_loss_pct * 100:g}% below the buy price")
+        rsi = ind.get("rsi")
+        lower, middle, upper = (float(ind[k]) if ind.get(k) else None for k in ("bb_lower", "bb_middle", "bb_upper"))
         both = "and" if s.require_both_signals else "(ideally also)"
         rules = [
-            f"Every hour, looks for a sharp drop: RSI below {s.rsi_oversold:g} {both} the price at or under "
-            f"the lower Bollinger band ({s.bb_period} hours, {s.bb_std_dev:g}× wide).",
-            (f"Then buys with {pot.order_pct * 100:g}% of its cash" if pot.order_pct
-             else "Then buys (the size depends on how strong the signal is)")
-            + (f", at most {pot.max_buys_per_day} buys a day." if pot.max_buys_per_day else "."),
-            f"Sells at the middle band or +{s.take_profit_pct * 100:g}%, whichever comes first; "
-            f"at its stop ({stop}); or when RSI goes above {s.rsi_overbought:g} at the upper band.",
+            f"Every hour, looks for a sharp drop: RSI ({s.rsi_period} hours) below {s.rsi_oversold:g}"
+            + (f" (now {float(rsi):.1f})" if rsi is not None else "")
+            + f" {both} the price at or under the lower Bollinger band ({s.bb_period} hours, {s.bb_std_dev:g}× wide)"
+            + (f", now {_money(lower)} with the price at {_money(price)}." if lower and price else "."),
         ]
-        if ind.get("rsi") is not None:
-            now.append(f"RSI {float(ind['rsi']):.1f} (buys below {s.rsi_oversold:g})")
-        if ind.get("bb_lower"):
-            now.append(f"lower band {_money(float(ind['bb_lower']))} · middle {_money(float(ind.get('bb_middle') or 0))}"
+        buy = (f"Then buys with {pot.order_pct * 100:g}% of its cash"
+               + (f" (about {_cash(cash * pot.order_pct)} now)" if pos is None and cash > 1 else "")
+               if pot.order_pct else "Then buys (the size depends on how strong the signal is)")
+        if pot.max_buys_per_day:
+            buy += f", at most {pot.max_buys_per_day} buys a day"
+            buy += f" ({buys_today} so far today)." if buys_today is not None else "."
+        else:
+            buy += "."
+        rules.append(buy)
+        stop_words = (f"{s.atr_stop_multiplier:g} × ATR (the average hourly swing) below the buy price"
+                      if s.use_atr_stops else f"{s.stop_loss_pct * 100:g}% below the buy price")
+        spike = (f"or when RSI goes above {s.rsi_overbought:g} at the upper band"
+                 + (f" (now {_money(upper)})" if upper else ""))
+        if pos is not None:
+            rules.append(f"{_held_words(pos, trader)} It also sells when RSI goes above {s.rsi_overbought:g} "
+                         "at the upper band" + (f" (now {_money(upper)})." if upper else "."))
+        else:
+            example = ""
+            # Above the middle band there is no bounce left to aim for
+            if price and middle and middle > price and not s.use_atr_stops:
+                target = min(middle, price * (1 + s.take_profit_pct))
+                example = (f" A buy at today's {_money(price)} would aim for {_money(target)} "
+                           f"and stop at {_money(price * (1 - s.stop_loss_pct))}.")
+            rules.append(f"Sells at the middle band (where it was at the buy) or +{s.take_profit_pct * 100:g}%, whichever "
+                         f"is lower, checked every hour; at its stop ({stop_words}); {spike}.{example}")
+        if rsi is not None:
+            now.append(f"RSI {float(rsi):.1f} (buys below {s.rsi_oversold:g})")
+        if lower:
+            now.append(f"lower band {_money(lower)} · middle {_money(middle or 0)}"
                        + (f" · price {_money(price)}" if price else ""))
         return {"rules": rules, "now": now}
     stop = (f"{s.atr_stop_multiplier:g} × ATR (the average hourly swing) below the buy price"
@@ -518,7 +641,7 @@ def describe(manager, config, price=None) -> dict:
             "backtest": ({k: (k == ENABLE_KEYS.get(pot.strategy.name)) for k in ENABLE_KEYS.values()}
                          if pot.strategy is not None and pot.strategy.name in ENABLE_KEYS else None),
             "buy_size": pot.order_pct, "max_buys_per_day": pot.max_buys_per_day,
-            **_rule(pot, config, price),
+            **_rule(pot, config, price, manager),
         })
     used = {p.strategy.name for p in manager.pots.values() if p.strategy}
     choices = []
