@@ -91,6 +91,7 @@ class BotConfig:
     strategy_rsi_bb_require_both_signals: bool = True
     strategy_rsi_bb_use_volume_filter: bool = True
     strategy_rsi_bb_volume_threshold: float = 1.0
+    strategy_rsi_bb_trend_filter_days: int = 0  # buy only above this daily average; 0 = off
 
     # Strategy: MACD + Volume Momentum
     strategy_macd_enabled: bool = True
@@ -316,6 +317,7 @@ class BotConfig:
             strategy_rsi_bb_require_both_signals=get_val("strategy_rsi_bb_require_both_signals", "BOT_STRATEGY_RSI_BB_REQUIRE_BOTH_SIGNALS", True, bool),
             strategy_rsi_bb_use_volume_filter=get_val("strategy_rsi_bb_use_volume_filter", "BOT_STRATEGY_RSI_BB_USE_VOLUME_FILTER", True, bool),
             strategy_rsi_bb_volume_threshold=get_val("strategy_rsi_bb_volume_threshold", "BOT_STRATEGY_RSI_BB_VOLUME_THRESHOLD", 1.0, float),
+            strategy_rsi_bb_trend_filter_days=get_val("strategy_rsi_bb_trend_filter_days", "BOT_STRATEGY_RSI_BB_TREND_FILTER_DAYS", 0, int),
             # MACD+Volume Strategy (can be overridden by database)
             strategy_macd_enabled=get_val("strategy_macd_enabled", "BOT_STRATEGY_MACD_ENABLED", True, bool),
             strategy_macd_weight=get_val("strategy_macd_weight", "BOT_STRATEGY_MACD_WEIGHT", 1.0, float),
@@ -440,6 +442,7 @@ class BotConfig:
                 "require_both_signals": self.strategy_rsi_bb_require_both_signals,
                 "use_volume_filter": self.strategy_rsi_bb_use_volume_filter,
                 "volume_threshold": self.strategy_rsi_bb_volume_threshold,
+                "trend_filter_days": self.strategy_rsi_bb_trend_filter_days,
                 "use_dynamic_sizing": self.use_dynamic_sizing,
                 "min_position_size": self.min_position_size,
                 "max_position_size": self.max_position_size,

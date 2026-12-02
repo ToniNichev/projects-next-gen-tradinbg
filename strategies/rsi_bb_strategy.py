@@ -9,6 +9,7 @@ This strategy complements the EMA Crossover by trading:
 Works well in ranging markets where EMA crossover underperforms.
 """
 
+import logging
 from datetime import datetime, timezone
 from typing import Dict, Optional
 
@@ -16,6 +17,8 @@ import pandas as pd
 import numpy as np
 
 from .base_strategy import BaseStrategy, StrategySignal
+
+logger = logging.getLogger(__name__)
 
 
 class RSIBollingerBandsStrategy(BaseStrategy):
@@ -54,6 +57,12 @@ class RSIBollingerBandsStrategy(BaseStrategy):
         # Additional filters
         self.use_volume_filter = config.get("use_volume_filter", True)
         self.volume_threshold = config.get("volume_threshold", 1.0)  # Lower threshold for mean reversion
+
+        # Uptrend filter: buy only while BTC's last daily close is above its
+        # N-day average (Trend Hold's yardstick). 0 = off. Sells are never
+        # blocked. Backtest 2023-26: dip buys in downtrends were the losers.
+        self.trend_filter_days = int(config.get("trend_filter_days", 0) or 0)
+        self._trend = None  # TrendHoldStrategy that keeps the daily closes
     
     def compute_signal(
         self,
@@ -212,6 +221,11 @@ class RSIBollingerBandsStrategy(BaseStrategy):
             if confidence > 0.3:  # Minimum confidence threshold
                 direction = "bearish"
         
+        trend_up = self._uptrend(exchange, symbol, timeframe, ohlcv)
+        blocked_buy = direction == "bullish" and trend_up is not None and not trend_up["up"]
+        if blocked_buy:
+            direction, confidence = "neutral", 0.0
+
         # Calculate stop loss and take profit
         stop_loss = 0.0
         take_profit = 0.0
@@ -254,7 +268,9 @@ class RSIBollingerBandsStrategy(BaseStrategy):
             "atr": atr_value,
             "volume_ratio": volume_ratio,
         }
-        
+        if trend_up is not None:
+            indicators.update(trend_daily_close=trend_up["close"], trend_average=trend_up["average"])
+
         info = {
             "rsi_period": self.rsi_period,
             "bb_period": self.bb_period,
@@ -266,7 +282,12 @@ class RSIBollingerBandsStrategy(BaseStrategy):
             "bb_upper_touch": bb_upper_touch,
             "volume_confirmed": volume_confirmed,
         }
-        
+        if trend_up is not None:
+            info["trend_filter"] = "up" if trend_up["up"] else "down"
+            info["trend_blocked_buy"] = blocked_buy
+            if trend_up.get("error"):
+                info["trend_filter_error"] = trend_up["error"]
+
         return StrategySignal(
             direction=direction,
             price=price,
@@ -280,6 +301,23 @@ class RSIBollingerBandsStrategy(BaseStrategy):
             info=info,
         )
     
+    def _uptrend(self, exchange, symbol, timeframe, ohlcv) -> Optional[dict]:
+        """None when the filter is off. Otherwise {"up", "close", "average"}.
+        If the daily candles can't be read the buy is blocked, never let through."""
+        days = int(self.trend_filter_days or 0)
+        if days <= 0:
+            return None
+        from .trend_hold_strategy import TrendHoldStrategy
+        if self._trend is None or self._trend.ma_days != days:
+            self._trend = TrendHoldStrategy({"ma_days": days, "band": 0.0})
+        try:
+            ind = self._trend.compute_signal(exchange, symbol, timeframe, candle_data=ohlcv).indicators
+            close, avg = float(ind["daily_close"]), float(ind[f"sma_{days}d"])
+            return {"up": close > avg, "close": close, "average": avg}
+        except Exception as exc:  # noqa: BLE001 - no daily data means no buy
+            logger.warning("Uptrend filter couldn't read daily candles, not buying: %s", exc)
+            return {"up": False, "close": None, "average": None, "error": str(exc)[:120]}
+
     def _calculate_position_size(self, confidence: float, bb_width: float) -> float:
         """
         Calculate position size based on confidence and market volatility.
@@ -318,6 +356,7 @@ class RSIBollingerBandsStrategy(BaseStrategy):
             "use_atr_stops": self.use_atr_stops,
             "stop_loss_pct": self.stop_loss_pct,
             "take_profit_pct": self.take_profit_pct,
+            "trend_filter_days": self.trend_filter_days,
             "use_dynamic_sizing": self.use_dynamic_sizing,
             "min_position_size": self.min_position_size,
             "max_position_size": self.max_position_size,

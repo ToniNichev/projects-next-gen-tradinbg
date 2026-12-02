@@ -38,6 +38,8 @@ FIELDS: Dict[str, dict] = {
         help="On: buys only when RSI is low AND the price is at the lower band. Off: low RSI alone can be enough."),
     "strategy_rsi_bb_use_volume_filter": dict(attr="use_volume_filter", label="Prefer above-average volume", kind="bool",
         help="On: a signal on quiet trading counts for less."),
+    "strategy_rsi_bb_trend_filter_days": dict(attr="trend_filter_days", label="Buy only in an uptrend", kind="int", unit="days",
+        min=0, max=400, step=1, help="0 = off. Otherwise buys only while BTC's last daily close is above its average of this many days (100 = Trend Hold's line). Sells are never blocked."),
     # Trend Hold
     "strategy_trend_ma_days": dict(attr="ma_days", label="Average length", kind="int", unit="days",
         min=20, max=400, step=1, help="The daily close is compared with the average of this many days."),
@@ -130,6 +132,15 @@ MORE: Dict[str, object] = {  # a str value = use that key's text
         "Off: low RSI alone can buy, but only when it is very low (about under 20 with normal volume), because a "
         "signal still needs a minimum strength. Example: RSI 18 with the price above the band: on = no buy, "
         "off = buy. RSI 25 above the band: no buy either way. The same goes for the sell side with high RSI.",
+    ],
+    "strategy_rsi_bb_trend_filter_days": [
+        "Dip buying works when the price bounces back; in a falling market the dips keep going and the stop "
+        "sells at a loss. This skips buy signals while BTC's last daily close (a new one comes at midnight UTC) "
+        "is at or below its average of this many days. Sells, stops and targets work as usual.",
+        "Example with 100: the 100-day average is $76,900 and the last daily close $59,500, so no buys until a "
+        "daily close is above the average. Backtest Jun 2023 - Dec 2026 with the 0.075% fee: 100 days lost 19% "
+        "instead of 58% (207 trades instead of 388); BTC rose 127%. It loses less, it doesn't make the pot "
+        "profitable. 0 turns it off.",
     ],
     "strategy_rsi_bb_use_volume_filter": [
         "Compares this hour's trading volume with the average of the last 20 hours. On: a signal on quieter "
@@ -305,6 +316,7 @@ POT_FIELDS = {
         "strategy_rsi_bb_bb_period", "strategy_rsi_bb_bb_std_dev", "strategy_rsi_bb_take_profit_pct",
         "use_atr_stops", "atr_stop_multiplier", "strategy_rsi_bb_stop_loss_pct",
         "strategy_rsi_bb_require_both_signals", "strategy_rsi_bb_use_volume_filter",
+        "strategy_rsi_bb_trend_filter_days",
     ],
     StrategyNames.TREND_HOLD: [
         "strategy_trend_ma_days", "strategy_trend_band", "strategy_trend_emergency_stop_pct",
@@ -563,6 +575,18 @@ def _rule(pot, config, price, manager=None) -> dict:
                            f"and stop at {_money(price * (1 - s.stop_loss_pct))}.")
             rules.append(f"Sells at the middle band (where it was at the buy) or +{s.take_profit_pct * 100:g}%, whichever "
                          f"is lower, checked every hour; at its stop ({stop_words}); {spike}.{example}")
+        days = int(getattr(s, "trend_filter_days", 0) or 0)
+        if days > 0:
+            t_close, t_avg = ind.get("trend_daily_close"), ind.get("trend_average")
+            up = bool(t_close and t_avg and float(t_close) > float(t_avg))
+            rules.insert(1, f"Buys only while BTC's last daily close is above its {days}-day average"
+                         + (f": the last close was {_money(float(t_close))}, the average {_money(float(t_avg))}, "
+                            + ("so buying is on." if up else "so buys are skipped for now.")
+                            if t_close and t_avg else ".")
+                         + " Sells work as usual.")
+            if t_close and t_avg:
+                now.append(f"uptrend filter: daily close {_money(float(t_close))} vs {days}-day average "
+                           f"{_money(float(t_avg))} ({'buying on' if up else 'no buys'})")
         if rsi is not None:
             now.append(f"RSI {float(rsi):.1f} (buys below {s.rsi_oversold:g})")
         if lower:

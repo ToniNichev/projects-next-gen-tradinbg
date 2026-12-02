@@ -84,6 +84,7 @@ CONFIG_MAPPING = {
     "strategy_rsi_bb_take_profit_pct":  {"type": "float", "category": "rsi_bb"},
     "strategy_rsi_bb_require_both_signals": {"type": "bool", "category": "rsi_bb"},
     "strategy_rsi_bb_use_volume_filter":    {"type": "bool", "category": "rsi_bb"},
+    "strategy_rsi_bb_trend_filter_days":    {"type": "int",  "category": "rsi_bb"},
     "strategy_macd_enabled":            {"type": "bool",  "category": "macd"},
     "strategy_macd_weight":             {"type": "float", "category": "macd"},
     "strategy_macd_fast_period":        {"type": "int",   "category": "macd"},
