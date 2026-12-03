@@ -244,6 +244,8 @@ class Pot:
     last_note: Optional[str] = None
     start_time: Optional[datetime] = None  # when the pot began (UTC, naive)
     paused: bool = False                   # True = no new buys until resumed
+    signal_alerts: bool = False            # message me its buy/sell signals while it can't trade them
+    last_alert_dir: Optional[str] = None   # signal direction at the last check (for alerts on a change)
     source: str = "builtin"                # builtin | env (BOT_POTS_EXTRA) | dashboard
     failed_checks: int = 0                 # hourly checks in a row that failed
     last_failure: Optional[str] = None     # why the last one failed
@@ -383,6 +385,7 @@ class PotManager:
                         pot.strategy, exchange, symbol, timeframe, candle_data,
                     )
                     r["signal"] = pot.last_signal = sig
+                    self._signal_alert(pot, sig)
                     if sig.direction == "bullish" and not pot.holding and pot.paused:
                         r["note"] = "paused: not buying until you resume it"
                         logger.info("Pot %s: %s", pot.name, r["note"])
@@ -629,10 +632,88 @@ class PotManager:
                        pot.name, old_peak or 0.0, status["value"])
         return {"old_peak": old_peak, "new_peak": status["value"]}
 
+    # ------------------------------------------------------- signal alerts
+    # A pot with no money, or paused, can't act on its strategy's signals, so
+    # with alerts on it messages them instead: advice for Manual trading.
+    # A pot that trades its own money only sends its trade messages.
+
+    def _alerts_key(self, pot: "Pot") -> str:
+        return f"BOT_INTERNAL_POT_SIGNAL_ALERTS_{pot.tag}"
+
+    def _alert_dir_key(self, pot: "Pot") -> str:
+        return f"BOT_INTERNAL_POT_SIGNAL_LAST_{pot.tag}"
+
+    def advice_only(self, pot: "Pot") -> bool:
+        """True when the pot won't trade its own signal: not holding, and
+        paused or with under $1 of cash."""
+        if pot.strategy is None or pot.holding:
+            return False
+        try:
+            cash = float(pot.balances()["USDT"])
+        except Exception:  # noqa: BLE001
+            return False
+        return pot.paused or cash < 1.0
+
+    def _save_alert_dir(self, pot: "Pot") -> None:
+        if self.db is None:
+            return
+        try:
+            self.db.set_strategy_config(self._alert_dir_key(pot), pot.last_alert_dir or "",
+                                        "str", "pots", "Internal: pot signal at the last alert check")
+        except Exception as exc:
+            logger.warning("Pot %s: could not save signal alert state: %s", pot.name, exc)
+
+    def set_signal_alerts(self, name: str, on: bool) -> None:
+        """Turn a pot's signal messages on or off; remembered across restarts.
+        Turning on forgets the last signal, so the next hourly check reports
+        where the strategy stands now."""
+        pot = self.get(name)
+        if pot is None:
+            raise PotActionError(f"Unknown pot '{name}'")
+        if pot.strategy is None:
+            raise PotActionError("The Manual pot has no strategy, so it has no signals to send")
+        pot.signal_alerts = bool(on)
+        pot.last_alert_dir = None
+        if self.db is not None:
+            try:
+                self.db.set_strategy_config(self._alerts_key(pot), "true" if on else "false",
+                                            "str", "pots", "Internal: message this pot's signals")
+            except Exception as exc:
+                logger.error("Pot %s: could not save signal alerts setting: %s", pot.name, exc)
+        self._save_alert_dir(pot)
+        logger.info("Pot %s: signal alerts %s", pot.name, "on" if on else "off")
+
+    def _signal_alert(self, pot: "Pot", sig) -> None:
+        """Message a new buy or sell signal from an advice-only pot. Never
+        raises: an alert must not stop a pot's hourly check."""
+        try:
+            if not pot.signal_alerts:
+                return
+            direction = getattr(sig, "direction", None)
+            before, pot.last_alert_dir = pot.last_alert_dir, direction
+            if direction != before:
+                self._save_alert_dir(pot)
+            if direction not in ("bullish", "bearish") or direction == before:
+                return
+            if not self.advice_only(pot) or self.notify is None:
+                return
+            title, body = signal_alert_text(pot, sig)
+            self.notify(title, body, severity="info")
+            logger.info("Pot %s: signal alert sent (%s)", pot.name, direction)
+        except Exception as exc:  # noqa: BLE001
+            logger.warning("Pot %s: signal alert failed: %s", pot.name, exc)
+
     def restore_paused(self) -> None:
         if self.db is None:
             return
         for pot in self.pots.values():
+            try:
+                row = self.db.get_strategy_config(self._alerts_key(pot))
+                pot.signal_alerts = bool(row and str(row.value).lower() == "true")
+                row = self.db.get_strategy_config(self._alert_dir_key(pot))
+                pot.last_alert_dir = (str(row.value) or None) if row else None
+            except Exception as exc:
+                logger.warning("Pot %s: could not read signal alerts setting: %s", pot.name, exc)
             try:
                 row = self.db.get_strategy_config(f"BOT_INTERNAL_POT_PAUSED_{pot.tag}")
                 pot.paused = bool(row and str(row.value).lower() == "true")
@@ -1156,6 +1237,8 @@ class PotManager:
                 "take_profit": take,
                 "buys_today": self.buys_today(pot),
                 "paused": pot.paused,
+                "signal_alerts": pot.signal_alerts,
+                "advice_only": self.advice_only(pot),
                 "needs_check": getattr(pot.trader, "needs_check", None),
                 "loss_limit": self.loss_limit(pot, price),
                 "source": pot.source,
@@ -1294,6 +1377,42 @@ def build_pots(config, *, exchange, db_manager, strategy_manager, trading_mode: 
     manager.refresh_limits()
     manager.startup_stop_sync()
     return manager
+
+
+def signal_alert_text(pot: "Pot", sig):
+    """(title, body) for a signal message, with the numbers behind it."""
+    buy = sig.direction == "bullish"
+    ind = getattr(sig, "indicators", None) or {}
+    price = float(getattr(sig, "price", 0) or 0)
+    name = getattr(pot.strategy, "name", "")
+    why = ""
+    try:
+        if name == StrategyNames.TREND_HOLD:
+            avg = next((v for k, v in ind.items() if str(k).startswith("sma_")), None)
+            if avg and ind.get("daily_close"):
+                d = float(ind["daily_close"]) / float(avg) - 1
+                why = (f"Last daily close ${float(ind['daily_close']):,.0f} is {abs(d) * 100:.1f}% "
+                       f"{'above' if d >= 0 else 'below'} the {pot.strategy.ma_days}-day average ${float(avg):,.0f}.")
+        elif name == StrategyNames.RSI_BB_MEAN_REVERSION and ind.get("rsi") is not None:
+            why = f"RSI {float(ind['rsi']):.1f}, lower band ${float(ind.get('bb_lower', 0)):,.0f}, " \
+                  f"middle ${float(ind.get('bb_middle', 0)):,.0f}, upper ${float(ind.get('bb_upper', 0)):,.0f}."
+        elif name == StrategyNames.EMA_CROSSOVER and ind.get("short_ema"):
+            why = f"Fast average ${float(ind['short_ema']):,.0f} crossed {'above' if buy else 'below'} " \
+                  f"the slow one ${float(ind['long_ema']):,.0f}."
+        elif name == StrategyNames.MACD_VOLUME_MOMENTUM and ind.get("macd_line") is not None:
+            why = f"MACD crossed {'above' if buy else 'below'} its signal line, volume {float(ind.get('volume_ratio', 1)):.1f}× average."
+    except Exception:  # noqa: BLE001 - the numbers are a detail
+        why = ""
+    reason = "it has no money" if not pot.paused else "it's paused"
+    title = f"💡 {pot.label}: {'BUY' if buy else 'SELL'} signal (advice only)"
+    body = " ".join(x for x in [
+        f"BTC ${price:,.0f}." if price else "",
+        why,
+        f"The pot didn't trade because {reason}.",
+        "If you agree, buy in Manual Trading." if buy
+        else "If you hold BTC in Manual, this strategy would sell now; if not, it means don't buy.",
+    ] if x)
+    return title, body
 
 
 def parse_extra_pots(text: str):

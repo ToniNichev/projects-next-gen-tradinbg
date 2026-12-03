@@ -714,6 +714,44 @@ def pause_pot():
         return jsonify({"success": False, "error": str(exc)}), 500
 
 
+@market_bp.route("/api/pots/signal-alerts", methods=["POST"])
+@limiter.limit("10 per minute")
+@require_auth
+def pot_signal_alerts():
+    """Message a pot's buy/sell signals while it can't trade them (no money or
+    paused): {"pot": "trend", "on": true|false}. Never trades."""
+    from pots import PotActionError
+
+    app_state = get_app_state()
+    pots = app_state.get_pot_manager()
+    if pots is None:
+        return jsonify({"success": False, "error": "Money pots are off"}), 400
+    params = request.get_json(silent=True) or {}
+    name = str(params.get("pot", ""))
+    on = params.get("on")
+    if not isinstance(on, bool):
+        return jsonify({"success": False, "error": "on must be true or false"}), 400
+    lock = app_state.get_trader_lock()
+    try:
+        with lock if lock else nullcontext():
+            pots.set_signal_alerts(name, on)
+            pot = pots.get(name)
+            label, advice = pot.label, pots.advice_only(pot)
+        if not on:
+            msg = f"{label}: signal messages off"
+        elif advice:
+            msg = f"{label}: you'll get a message when it signals buy or sell"
+        else:
+            msg = (f"{label}: signal messages on, sent only while it has no money or is paused "
+                   f"(now it trades its own money, so you get its trade messages instead)")
+        return jsonify({"success": True, "on": on, "message": msg})
+    except PotActionError as exc:
+        return jsonify({"success": False, "error": str(exc)}), 400
+    except Exception as exc:
+        logger.error("pot_signal_alerts failed: %s", exc, exc_info=True)
+        return jsonify({"success": False, "error": str(exc)}), 500
+
+
 @market_bp.route("/api/pots/reset-loss-limit", methods=["POST"])
 @limiter.limit("10 per minute")
 @require_auth

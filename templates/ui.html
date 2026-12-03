@@ -801,6 +801,9 @@
   .pot-paused { font-size: 0.68rem; font-weight: 700; padding: 0.1rem 0.45rem; border-radius: 999px;
     background: rgba(255,193,7,0.16); color: #ffe08a; border: 1px solid rgba(255,193,7,0.4); }
   .pots-foot { margin: 0.8rem 0 0; font-size: 0.74rem; color: var(--text-secondary); opacity: 0.85; line-height: 1.45; }
+  .pot-alerts { display: flex; align-items: baseline; gap: 0.4rem; margin-top: 0.55rem; font-size: 0.78rem; color: var(--text-secondary, #8b949e); cursor: pointer; }
+  .pot-alerts input { margin: 0; accent-color: #539bf5; cursor: pointer; }
+  .pot-alerts-state { opacity: 0.85; }
   .pots-move {
     margin-top: 0.9rem; padding: 0.9rem 1rem; border-radius: 14px;
     background: rgba(0,0,0,0.18); border: 1px solid rgba(255,255,255,0.06);
@@ -1838,8 +1841,20 @@
           ${p.note ? `<div class="pot-note">${esc(p.note)}</div>` : ''}
           ${lossAlert(p)}
           ${actions.length ? `<div class="pot-actions">${actions.join('')}</div>` : ''}
+          ${alertsToggle(p)}
           ${msg ? `<div class="pot-msg ${msg.cls}">${esc(msg.text)}</div>` : ''}
         </div>`;
+    }
+
+    // Message me this pot's buy/sell signals while it can't trade them itself
+    function alertsToggle(p) {
+      if (p.name === 'manual') return '';
+      const state = !p.signal_alerts ? ''
+        : p.advice_only ? 'on: you get a message when it says buy or sell'
+        : 'on, but quiet while it trades its own money (you get its trade messages)';
+      return `<label class="pot-alerts" title="For advice only: while this pot has no money or is paused it can't act on its signals, so it messages them to you instead. A pot that trades its own money only sends its trade messages.">
+          <input type="checkbox" data-pot-alerts="${esc(p.name)}" ${p.signal_alerts ? 'checked' : ''} ${potBusy ? 'disabled' : ''}>
+          Message me its signals${state ? ` <span class="pot-alerts-state">(${esc(state)})</span>` : ''}</label>`;
     }
 
     // ---- Sell now / pause, per pot
@@ -1956,6 +1971,23 @@
         loadPots();
       }
     }
+
+    document.getElementById('pots-grid').addEventListener('change', async (ev) => {
+      const box = ev.target.closest('input[data-pot-alerts]');
+      if (!box || potBusy) return;
+      const name = box.dataset.potAlerts;
+      potBusy = true;
+      potMsgs[name] = { cls: '', text: 'Saving…' };
+      redrawPots();
+      try {
+        const r = await postAction('/api/pots/signal-alerts', { pot: name, on: box.checked });
+        potMsgs[name] = r.ok ? { cls: 'ok', text: r.data.message + '.' } : { cls: 'err', text: r.error };
+      } finally {
+        potBusy = false;
+        setTimeout(() => { delete potMsgs[name]; }, 60000);
+        loadPots();
+      }
+    });
 
     document.getElementById('pots-grid').addEventListener('click', (ev) => {
       const b = ev.target.closest('button[data-pot-action]');
