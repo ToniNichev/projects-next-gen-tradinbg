@@ -1124,7 +1124,7 @@
     <div class="pots-move-row">
       <label>From <select id="pots-from"></select></label>
       <label>To <select id="pots-to"></select></label>
-      <label style="flex: 0 1 110px;">Amount ($) <input type="number" id="pots-amount" min="0.01" step="0.01" placeholder="5.00"></label>
+      <label style="flex: 0 1 110px;">Amount ($) <input type="number" id="pots-amount" min="0" step="0.01" placeholder="all" title="Leave empty or 0 to move all of its cash"></label>
       <button type="button" id="pots-move-btn">Move</button>
     </div>
     <div class="pots-move-msg" id="pots-move-msg" role="status"></div>
@@ -2053,9 +2053,9 @@
       if (keepFrom) from.value = keepFrom;
       to.value = keepTo || (from.value === names[0] ? names[names.length - 2] : names[0]);
       document.getElementById('pots-move-info').textContent = data.real_money
-        ? `Move cash a pot isn't using. BTC a pot holds stays with it until that pot sells. `
+        ? `Move cash a pot isn't using. Leave Amount empty (or 0) to move all of its cash. BTC a pot holds stays with it until that pot sells. `
           + `Unassigned cash = money on the exchange that no pot owns (new deposits): ${money(data.unassigned || 0)}.`
-        : `Move cash a pot isn't using. BTC a pot holds stays with it until that pot sells. `
+        : `Move cash a pot isn't using. Leave Amount empty (or 0) to move all of its cash. BTC a pot holds stays with it until that pot sells. `
           + `"New paper money" adds simulated cash to a pot.`;
       const list = document.getElementById('pots-moves-list');
       list.innerHTML = (data.transfers || []).slice(0, 5).map(m => {
@@ -2078,15 +2078,25 @@
         to: document.getElementById('pots-to').value,
         amount: parseFloat(document.getElementById('pots-amount').value),
       };
-      if (!(move.amount > 0)) { msg.className = 'pots-move-msg err'; msg.textContent = 'Enter an amount above $0.'; return; }
       if (move.from === move.to) { msg.className = 'pots-move-msg err'; msg.textContent = 'Pick two different places.'; return; }
+      // Empty or 0 = all of its cash (the server reads the exact amount when it moves)
+      let allOf = null;
+      if (!(move.amount > 0)) {
+        if (move.amount < 0) { msg.className = 'pots-move-msg err'; msg.textContent = 'Enter an amount above $0, or leave it empty for all.'; return; }
+        const src = lastData && lastData.pots.find(x => x.name === move.from);
+        allOf = src ? src.cash : (lastData && lastData.real_money ? (lastData.unassigned || 0) : null);
+        if (allOf === null) { msg.className = 'pots-move-msg err'; msg.textContent = 'Enter an amount of practice money to add.'; return; }
+        if (!(allOf >= 0.01)) { msg.className = 'pots-move-msg err'; msg.textContent = `${placeName(move.from)} has no cash to move.`; return; }
+        move.amount = 'all';
+      }
       const key = JSON.stringify(move);
       // Retrying a move whose answer got lost resends its id: done once at most
       const requestId = unclearMove && unclearMove.key === key ? unclearMove.id : newActionId();
       const row = (k, v) => `<div class="preview-item"><span class="preview-label">${k}</span><span class="preview-value">${v}</span></div>`;
       const ok = await askConfirm({
-        title: `Move ${money(move.amount)}?`, confirmText: 'Move money',
-        html: row('From', esc(placeName(move.from))) + row('To', esc(placeName(move.to))) + row('Amount', money(move.amount)) +
+        title: allOf !== null ? `Move all of its cash (${money(allOf)})?` : `Move ${money(move.amount)}?`, confirmText: 'Move money',
+        html: row('From', esc(placeName(move.from))) + row('To', esc(placeName(move.to)))
+              + row('Amount', allOf !== null ? `All of its cash: ${money(allOf)}` : money(move.amount)) +
               '<div class="modal-note">Only cash moves; no BTC is bought or sold. Moved money doesn\'t count as a gain or loss.</div>',
       });
       if (!ok) return;

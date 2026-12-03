@@ -921,19 +921,35 @@ class PotManager:
 
     def transfer(self, source: str, target: str, amount, note: str = "") -> Dict:
         """Move uninvested cash between pots, or from/to unassigned cash.
-        Call with the trader lock held. Raises TransferError if not allowed."""
-        try:
-            amount = round(float(amount), 2)
-        except (TypeError, ValueError):
-            raise TransferError("Amount must be a number")
-        if not math.isfinite(amount) or amount <= 0:
-            raise TransferError("Amount must be more than $0")
+        amount "all" = all of the source's cash at this moment (exact, so the
+        pot is left with $0 cash). Call with the trader lock held. Raises
+        TransferError if not allowed."""
+        move_all = isinstance(amount, str) and amount.strip().lower() == "all"
+        if not move_all:
+            try:
+                amount = round(float(amount), 2)
+            except (TypeError, ValueError):
+                raise TransferError("Amount must be a number")
+            if not math.isfinite(amount) or amount <= 0:
+                raise TransferError("Amount must be more than $0")
         if source == target:
             raise TransferError("Pick two different places")
         names = set(self.pots) | {UNASSIGNED}
         if source not in names or target not in names:
             raise TransferError("Unknown pot")
         src, dst = self.pots.get(source), self.pots.get(target)
+        if move_all:
+            if src is not None:
+                amount = float(src.trader.usdt_balance)
+                where = src.label
+            elif self._real_money():
+                self.book_stop_fills()
+                amount = float(self.unassigned_cash() or 0.0)
+                where = "Unassigned cash"
+            else:
+                raise TransferError("Enter an amount of practice money to add")
+            if amount < 0.01:
+                raise TransferError(f"{where} has no cash to move")
 
         if src is not None and amount > src.trader.usdt_balance + 1e-9:
             raise TransferError(
