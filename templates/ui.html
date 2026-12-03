@@ -973,7 +973,19 @@
   .pots-perf-range button { font-size: 0.74rem; padding: 0.22rem 0.65rem; border-radius: 999px; cursor: pointer;
     border: 1px solid rgba(255,255,255,0.14); background: transparent; color: var(--text-secondary); }
   .pots-perf-range button.on { background: rgba(83,155,245,0.16); border-color: rgba(83,155,245,0.55); color: var(--text-primary); font-weight: 600; }
-  .pots-perf-note { margin: 0.4rem 0 0; font-size: 0.74rem; color: var(--text-secondary); }
+  /* "How to read this chart" (i): opens below the title, wide, scrolls on a phone, tap or hover */
+  .pots-perf-title { position: relative; }
+  .pots-perf-title .perf-help { position: static; font-size: 10px; width: 14px; height: 14px; line-height: 14px; }
+  .pots-perf-title .perf-help .info-tooltip {
+    top: calc(100% + 6px); bottom: auto; left: 0; transform: none;
+    width: min(440px, calc(100vw - 48px)); max-height: 60vh; overflow-y: auto;
+    font-size: 0.8rem; text-align: left; cursor: auto;
+  }
+  .pots-perf-title .perf-help .info-tooltip::after { display: none; }
+  .pots-perf-title .perf-help:focus .info-tooltip,
+  .pots-perf-title .perf-help:focus-within .info-tooltip { visibility: visible; opacity: 1; }
+  .perf-help-p { display: block; margin-top: 0.45em; }
+  .perf-help-p:first-child { margin-top: 0; }
   .pots-section-title { margin: 0 0 0.45rem; font-size: 0.9rem; font-weight: 700; }
   @media (max-width: 720px) { .pots-perf-wrap { height: 200px; } }
 </style>
@@ -1088,7 +1100,7 @@
   <div class="pots-alloc" id="pots-alloc"></div>
   <div class="pots-sellnow" id="pots-sellnow"></div>
   <div class="pots-perf" id="pots-perf">
-    <div class="pots-section-title">Results over time</div>
+    <div class="pots-section-title pots-perf-title">Results over time <span class="info-icon perf-help" tabindex="0" role="button" aria-label="How to read this chart">i<span class="info-tooltip" id="pots-perf-note"><span class="perf-help-p"><b>How to read this chart</b></span><span class="perf-help-p">Each line is a pot's gain or loss from when that pot began, counting only price moves and trades. Above 0% = money made.</span><span class="perf-help-p">Money moved in or out doesn't move the line (a "+$48" tag marks where it happened), so a pot compares straight with just holding BTC.</span><span class="perf-help-p">This % shows how well the pot traded; the % on the pot cards is its total gain on all the money put in, so the two differ when money was added later. Switch to $ to see the dollars won or lost on the money put in.<span id="pots-perf-usd-note" hidden> The "Just holding BTC" line is hidden in $ view: each pot had different money in at different times, so it only compares in %.</span></span><span class="perf-help-p">Badges mark each pot's buys and sells; when more than a week is shown they become small dots (▲ buy, ▼ sell, ringed in the pot's colour); pick 1 week or 1 day for full badges. Tap or hover one for details.</span><span class="perf-help-p">A pot's line is faded where it was all in cash. Tap a name above the chart to hide or show its line.</span><span class="perf-help-p">The 1 day / 1 week / 1 month buttons only narrow the view: values stay counted from when each pot began.</span></span></span></div>
     <div class="pots-vs" id="pots-vs"></div>
     <div class="pots-perf-legend" id="pots-perf-legend"></div>
     <div class="pots-perf-range" id="pots-perf-range">
@@ -1104,7 +1116,6 @@
       </span>
     </div>
     <div class="pots-perf-wrap"><canvas id="potsPerfChart"></canvas></div>
-    <p class="pots-perf-note" id="pots-perf-note">Each line is a pot's gain or loss from when that pot began, counting only price moves and trades. Above 0% = money made. Money moved in or out doesn't move the line (a "+$48" tag marks where it happened), so a pot compares straight with just holding BTC. This % shows how well the pot traded; the % on the pot cards is its total gain on all the money put in, so the two differ when money was added later. Switch to $ to see the dollars won or lost on the money put in. Badges mark each pot's buys and sells; when more than a week is shown they become small dots (▲ buy, ▼ sell, ringed in the pot's colour); pick 1 week or 1 day for full badges. Tap or hover one for details. A pot's line is faded where it was all in cash. Tap a name above the chart to hide or show its line. The 1 day / 1 week / 1 month buttons only narrow the view: values stay counted from when each pot began.<span id="pots-perf-usd-note" hidden> The "Just holding BTC" line is hidden in $ view: each pot had different money in at different times, so it only compares in %.</span></p>
   </div>
   <div class="pots-grid" id="pots-grid"><div class="signals-empty">Loading…</div></div>
   <details class="pots-move" id="pots-move">
@@ -1168,7 +1179,7 @@
     const money = (v, d = 2) => TradeWords.money(v, d);
     const esc = UI.esc;
     const pnlText = (v, p) => `${v >= 0 ? '+' : '−'}${money(Math.abs(v))} (${TradeWords.signedPct(p)})`;
-    const signalWords = { bullish: 'wants to buy / hold', bearish: 'wants to sell', neutral: 'no signal' };
+    const signalWords = { bullish: 'wants to buy / hold', bearish: 'wants to sell', neutral: 'waiting (no buy or sell now)' };
     const POT_COLORS = window.POT_COLORS = { trend: '#FFD700', intraday: '#FF6B9D', manual: '#00D9FF' };
     const HOLD_COLOR = '#9fb6d6';  // muted blue-grey: the pots have the colours, and it stays apart from the zero line
     const potColor = (name) => POT_COLORS[name] || '#8b949e';
