@@ -4,8 +4,10 @@
 
 {% block extra_styles %}
 <link rel="stylesheet" href="{{ url_for('static', filename='css/price-chart.css') }}">
+<link rel="stylesheet" href="{{ url_for('static', filename='css/chart-host.css') }}">
 <script src="{{ url_for('static', filename='js/trade-words.js') }}"></script>
 <script src="{{ url_for('static', filename='js/compare-hover.js') }}"></script>
+<script src="{{ url_for('static', filename='js/chart-host.js') }}" defer></script>
 <style>
   /* Top summary: three glass stat cards */
   .summary {
