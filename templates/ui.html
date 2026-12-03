@@ -384,6 +384,23 @@
   .modal-result .position-info-value { font-size: 1.05rem; }
   .mt-warn { padding: 0.6rem 0.75rem; border-radius: 10px; font-size: 0.82rem; line-height: 1.45;
     background: rgba(255,193,7,0.12); border: 1px solid rgba(255,193,7,0.4); color: #ffe08a; }
+  /* Strategy signals: what each pot's strategy says now (read only) */
+  .mt-signals { margin-top: 0.9rem; padding: 1rem 1.1rem; border-radius: 14px;
+    background: linear-gradient(180deg, rgba(255, 255, 255, 0.035), rgba(0, 0, 0, 0.14));
+    border: 1px solid rgba(255, 255, 255, 0.08); box-shadow: inset 0 1px 0 rgba(255, 255, 255, 0.06); }
+  .mt-signals h3 { margin: 0 0 0.8rem 0; font-size: 0.68rem; font-weight: 700; letter-spacing: 0.08em;
+    text-transform: uppercase; color: var(--text-secondary); display: flex; align-items: center; gap: 0.4rem; }
+  .mts-list { display: grid; grid-template-columns: repeat(auto-fill, minmax(230px, 1fr)); gap: 0.55rem; }
+  .mts-row { display: flex; flex-direction: column; gap: 0.2rem; padding: 0.6rem 0.75rem; border-radius: 10px;
+    background: rgba(255, 255, 255, 0.03); border: 1px solid rgba(255, 255, 255, 0.07); border-left: 3px solid var(--c, #8b949e); min-width: 0; }
+  .mts-name { font-size: 0.82rem; font-weight: 650; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+  .mts-name small { font-weight: 500; color: var(--text-secondary); }
+  .mts-call { font-size: 0.88rem; font-weight: 650; }
+  .mts-call.buy { color: var(--accent-green); }
+  .mts-call.sell { color: var(--accent-red); }
+  .mts-call.wait { color: var(--text-secondary); }
+  .mts-meta { font-size: 0.72rem; color: var(--text-secondary); }
+  .mts-empty { font-size: 0.8rem; color: var(--text-secondary); }
   .mt-note { margin-top: 0.7rem; font-size: 0.72rem; color: var(--text-secondary); line-height: 1.45; }
 
   /* Paper-mode "fresh session" strip */
@@ -2190,6 +2207,41 @@
   })();
 </script>
 
+<script>
+  // Strategy signals box in Manual Trading: redrawn whenever the pots refresh
+  (function () {
+    const esc = UI.esc;
+    const calls = { bullish: ['buy', 'Wants to buy / hold'], bearish: ['sell', 'Wants to sell'], neutral: ['wait', 'Waiting (no buy or sell now)'] };
+    function state(p) {
+      if (p.holding) return p.paused ? 'holding BTC · paused for new buys' : 'holding BTC · trades its own money';
+      if (p.paused) return 'paused · advice only';
+      if (p.cash < 1) return 'no money · advice only';
+      return 'trades its own money';
+    }
+    function render() {
+      const el = document.getElementById('mts-list');
+      const d = window.__potsData;
+      if (!el || !d || !d.pots) return;
+      document.getElementById('mt-signals').style.display = '';
+      const pots = d.pots.filter(p => p.name !== 'manual');
+      if (!pots.length) { el.innerHTML = '<div class="mts-empty">No strategy pots yet.</div>'; return; }
+      el.innerHTML = pots.map(p => {
+        const sig = p.last_signal;
+        const [cls, words] = sig ? (calls[sig.direction] || ['wait', sig.direction]) : ['wait', 'Not checked yet (first check at the next hour)'];
+        const when = sig && sig.time ? new Date(sig.time).toLocaleTimeString([], { hour: 'numeric', minute: '2-digit' }) : '';
+        const alerts = p.signal_alerts ? ' · messages on' : '';
+        return `<div class="mts-row" style="--c:${p.color || '#8b949e'}">
+            <span class="mts-name">${esc(p.label)}${p.strategy && p.strategy !== p.label ? ` <small>${esc(p.strategy)}</small>` : ''}</span>
+            <span class="mts-call ${cls}">${esc(words)}</span>
+            <span class="mts-meta">${when ? `checked ${esc(when)} · ` : ''}${esc(state(p))}${alerts}</span>
+          </div>`;
+      }).join('');
+    }
+    document.addEventListener('pots:updated', render);
+    if (document.readyState === 'loading') document.addEventListener('DOMContentLoaded', render); else render();
+  })();
+</script>
+
 <!-- Manual Trading Panel -->
 <section class="manual-trading-panel" id="manual-trading-panel">
   <button class="mt-head" type="button" onclick="toggleManualTrading()" aria-expanded="false" aria-controls="manual-trading-body">
@@ -2263,6 +2315,15 @@
         </div>
       </div>
     </div>
+  </div>
+  <!-- Strategy signals (read only): every pot's latest call, whatever its state -->
+  <div class="mt-signals" id="mt-signals" style="display:none">
+    <h3>Strategy signals
+      <span class="info-icon" tabindex="0" role="button" aria-label="About strategy signals">i
+        <span class="info-tooltip">What each strategy said at its last hourly check, including pots that are paused or have no money. This is information only: nothing here buys or sells, and the Manual pot never follows these calls on its own.<br><br>To get a message when a paused or empty pot says buy or sell, tick "Message me its signals" on its card in Money Pots.<br><br>None of these strategies made money after fees in our backtests, so treat a signal as one opinion, not a reason to trade.</span>
+      </span>
+    </h3>
+    <div class="mts-list" id="mts-list"><div class="mts-empty">Loading…</div></div>
   </div>
   </div>
 </section>
