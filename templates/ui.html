@@ -384,6 +384,12 @@
   .modal-split { margin: 0.4rem 0; border-top: 1px solid rgba(255,255,255,0.12); }
   .modal-result .position-info-label { color: var(--text-primary); font-weight: 650; }
   .modal-result .position-info-value { font-size: 1.05rem; }
+  /* Buy confirm: the dollar amount first, and what stays as cash */
+  .mt-headline { margin: 0 0 0.85rem; padding: 0.7rem 0.85rem; border-radius: 12px;
+    background: rgba(88, 214, 141, 0.08); border: 1px solid rgba(88, 214, 141, 0.3); }
+  .mt-headline b { display: block; color: var(--text-primary); font-size: 1.45rem; font-weight: 750; line-height: 1.2; font-variant-numeric: tabular-nums; }
+  .mt-headline span { display: block; margin-top: 0.2rem; font-size: 0.86rem; color: var(--text-secondary); }
+  .mt-headline .mt-left { color: #ffe08a; font-weight: 600; }
   .mt-warn { padding: 0.6rem 0.75rem; border-radius: 10px; font-size: 0.82rem; line-height: 1.45;
     background: rgba(255,193,7,0.12); border: 1px solid rgba(255,193,7,0.4); color: #ffe08a; }
   /* Strategy signals: what each pot's strategy says now (read only) */
@@ -5507,8 +5513,16 @@
         const b = buyPlan(manualTradingStatus, orderValue);
         const price = manualTradingStatus.current_price;
         modalTitle = '🔼 Buy BTC?';
+        const cash = manualTradingStatus.balances.USDT;
+        const left = cash - b.spend;      // b.spend: rounded down to the exchange's BTC step
+        const maxPct = Math.round((manualTradingStatus.max_position_size || 1) * 100);
+        const pctTxt = `${(positionSize * 100).toFixed(0)}%`;
         modalBody = `
-          ${mtRow('You spend', usdS(b.spend), `${(positionSize * 100).toFixed(0)}% of the Manual pot's cash`)}
+          <div class="mt-headline"><b>Buy ${usdS(b.spend)} of BTC</b>
+            <span>${pctTxt} of the Manual pot's ${usdS(cash)} cash</span>
+            ${left >= 0.01 ? `<span class="${Math.round(positionSize * 100) < maxPct ? 'mt-left' : ''}">${usdS(left)} stays as cash${Math.round(positionSize * 100) < maxPct ? `. To use all of it, cancel and pick Max (${maxPct}%).` : ''}</span>` : ''}
+          </div>
+          ${mtRow('You spend', usdS(b.spend), `${pctTxt} of the Manual pot's cash`)}
           ${mtRow('At about', fmtUsd(price), 'market price; the exact price is set when the order fills')}
           ${mtRow('You get', `${b.btc.toFixed(8)} BTC`, `after a ${usdS(b.fee)} fee, taken in BTC`)}
           <div class="modal-split"></div>
@@ -5790,11 +5804,26 @@
       }
       
       // Size controls: slider, number box and quick-pick chips stay in step
+      // The last size you picked, kept per browser ("max" follows the allowed maximum)
+      const SIZE_KEY = 'manualTradeSize';
+      let sizeRestored = false;
+      function restoreSize() {
+        let v = null;
+        try { v = localStorage.getItem(SIZE_KEY); } catch (e) { /* private mode */ }
+        const num = document.getElementById('position-size');
+        if (v === 'max') num.value = document.getElementById('position-size-slider').max;
+        else if (v !== null && Number.isFinite(Number(v))) num.value = Number(v);
+      }
       function syncSizeControls(from) {
         const num = document.getElementById('position-size');
         const slider = document.getElementById('position-size-slider');
+        // Until the allowed range is known, a saved "max" can't be placed: redo it then
+        if (!sizeRestored && from === undefined) { restoreSize(); sizeRestored = true; }
         if (from === 'slider') num.value = slider.value;
         else slider.value = num.value;
+        if (from === 'slider' || from === 'number' || from === 'chip') {
+          try { localStorage.setItem(SIZE_KEY, Number(num.value) >= Number(slider.max) ? 'max' : String(num.value)); } catch (e) { /* ignore */ }
+        }
         const lo = Number(slider.min), hi = Number(slider.max);
         const fill = hi > lo ? ((Number(slider.value) - lo) / (hi - lo)) * 100 : 100;
         slider.style.setProperty('--fill', `${Math.max(0, Math.min(100, fill))}%`);
@@ -5809,9 +5838,10 @@
       document.querySelectorAll('#size-chips button').forEach(btn => btn.addEventListener('click', () => {
         const slider = document.getElementById('position-size-slider');
         document.getElementById('position-size').value = btn.dataset.pct === 'max' ? slider.max : btn.dataset.pct;
-        syncSizeControls('number');
+        syncSizeControls('chip');
       }));
-      syncSizeControls('number');
+      restoreSize();
+      syncSizeControls('load');
       
       // Close modal on overlay click
       document.getElementById('confirmation-modal').addEventListener('click', (e) => {

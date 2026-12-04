@@ -637,7 +637,7 @@ def _rule(pot, config, price, manager=None) -> dict:
     return {"rules": [f"Runs {StrategyNames.get_display_name(s.name)}."], "now": now}
 
 
-def describe(manager, config, price=None) -> dict:
+def describe(manager, config, price=None, db=None) -> dict:
     users = _users(manager)
     pots = []
     for pot in manager.pots.values():
@@ -665,6 +665,7 @@ def describe(manager, config, price=None) -> dict:
             "backtest": ({k: (k == ENABLE_KEYS.get(pot.strategy.name)) for k in ENABLE_KEYS.values()}
                          if pot.strategy is not None and pot.strategy.name in ENABLE_KEYS else None),
             "buy_size": pot.order_pct, "max_buys_per_day": pot.max_buys_per_day,
+            "presets": presets_for(pot, db),
             **_rule(pot, config, price, manager),
         })
     used = {p.strategy.name for p in manager.pots.values() if p.strategy}
@@ -719,3 +720,115 @@ LIVE_KEYS = set(FIELDS)
 def live_keys(manager) -> set:
     """Settings the running pots trade with right now."""
     return set(_users(manager))
+
+
+# ---------------------------------------------------------------------------
+# Presets per pot: tested defaults, your saved settings, and undo.
+# A preset only fills the Strategies page form; applying still goes through
+# the same before/after check and confirm as a change typed by hand.
+# ---------------------------------------------------------------------------
+
+# Where defaults differ from the code defaults: what we backtested
+DEFAULT_OVERRIDES = {
+    StrategyNames.RSI_BB_MEAN_REVERSION: {"strategy_rsi_bb_trend_filter_days": 100},
+}
+
+DEFAULT_NOTES = {
+    StrategyNames.TREND_HOLD: (
+        "The tested rule: 100-day average, 1% band, no stop. Re-tuning these every year did worse "
+        "in the 2022-2026 backtest."),
+    StrategyNames.RSI_BB_MEAN_REVERSION: (
+        "Standard settings plus the 100-day uptrend filter. Backtest Jun 2023 - Dec 2026 with the "
+        "0.075% fee: lost 19% (58% without the filter); BTC rose 127%."),
+    StrategyNames.EMA_CROSSOVER: (
+        "The usual textbook settings. No setting we tested made it profitable after fees."),
+    StrategyNames.MACD_VOLUME_MOMENTUM: (
+        "The usual textbook settings. No setting we tested made it profitable after fees."),
+    "manual": "The bot's standard stop and profit target for your buys.",
+}
+
+# Rows in the strategy_presets table; the old Presets page hides these
+POT_PRESET_CATEGORIES = ("pot_saved", "pot_undo")
+
+
+def _preset_name(kind: str, pot_name: str) -> str:
+    return f"_{kind}_{pot_name}"
+
+
+def default_values(key: str) -> Dict[str, object]:
+    """Tested defaults for a strategy (or "manual"), in display units."""
+    import dataclasses
+    from config import BotConfig
+    code = {f.name: f.default for f in dataclasses.fields(BotConfig)
+            if f.default is not dataclasses.MISSING}
+    out = {}
+    for k in POT_FIELDS.get(key, []):
+        stored = DEFAULT_OVERRIDES.get(key, {}).get(k, None)
+        if stored is not None:
+            out[k] = stored  # overrides are in display units
+        elif k in code:
+            out[k] = to_display(k, code[k])
+    return out
+
+
+def _clean(pot_key: str, values) -> Dict[str, object]:
+    """Keep only settings this pot uses, each checked; drops anything else
+    (a saved preset can outlive a setting)."""
+    out = {}
+    if not isinstance(values, dict):
+        return out
+    for k in POT_FIELDS.get(pot_key, []):
+        if k in values:
+            try:
+                out[k] = to_display(k, from_display(k, values[k]))
+            except ValueError:
+                continue
+    return out
+
+
+def _stored_preset(db, kind: str, pot_name: str, pot_key: str) -> Optional[dict]:
+    try:
+        p = db.get_preset(_preset_name(kind, pot_name)) if db is not None else None
+    except Exception:  # noqa: BLE001 - a broken row just means "none"
+        p = None
+    if not p:
+        return None
+    values = _clean(pot_key, p.get("config"))
+    return {"values": values, "at": p.get("updated_at") or p.get("created_at")} if values else None
+
+
+def presets_for(pot, db) -> Optional[dict]:
+    key = _key_of(pot)
+    if key is None:
+        return None
+    return {
+        "defaults": {"values": default_values(key), "note": DEFAULT_NOTES.get(key, "")},
+        "saved": _stored_preset(db, "pot_saved", pot.name, key),
+        "undo": _stored_preset(db, "pot_undo", pot.name, key),
+    }
+
+
+def save_mine(manager, config, db, pot_name: str) -> dict:
+    """Save the pot's settings in use now as "my settings" (replaces the last)."""
+    pot = manager.pots.get(pot_name)
+    key = _key_of(pot) if pot is not None else None
+    if key is None:
+        raise ValueError("this pot has no settings to save")
+    values = {k: _live_value(k, pot, config) for k in POT_FIELDS[key]}
+    db.save_preset(_preset_name("pot_saved", pot.name), f"{pot.label}: my settings",
+                   "Saved from the Strategies page", values, category="pot_saved")
+    return values
+
+
+def forget_mine(db, pot_name: str) -> bool:
+    return bool(db.delete_preset(_preset_name("pot_saved", pot_name)))
+
+
+def remember_undo(db, pot, plan) -> None:
+    """After a change is applied: keep the values it replaced, so one click
+    can put them back (and undoing an undo redoes it)."""
+    before = {c["key"]: c["before"] for c in plan if c.get("before") is not None}
+    if before:
+        db.save_preset(_preset_name("pot_undo", pot.name), f"{pot.label}: before the last change",
+                       "Settings replaced by the last change on the Strategies page", before,
+                       category="pot_undo")

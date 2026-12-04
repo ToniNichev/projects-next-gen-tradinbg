@@ -23,6 +23,7 @@ POST /api/presets/<name>/apply                Apply preset to DB + runtime (off 
 
 GET  /api/pot-strategies                      Each pot: its rule and the settings it uses
 POST /api/pot-strategies/update               Change one pot's settings (confirm: true)
+POST /api/pot-strategies/preset               Save or forget a pot's "my settings"
 """
 
 import math
@@ -531,7 +532,10 @@ def get_presets():
     if not DATABASE_AVAILABLE:
         return jsonify({"error": "Database not available"}), 503
     try:
-        presets = get_database().get_all_presets()
+        from app.api.pot_settings import POT_PRESET_CATEGORIES
+        # Pot presets (saved settings, undo) belong to the Strategies page
+        presets = [p for p in get_database().get_all_presets()
+                   if p.get("category") not in POT_PRESET_CATEGORIES]
         return jsonify({"success": True, "presets": presets, "count": len(presets)})
     except Exception as exc:
         return jsonify({"error": str(exc)}), 500
@@ -789,7 +793,8 @@ def get_pot_strategies():
     if manager is None:
         return jsonify({"success": True, "pots_enabled": False, "pots": []})
     try:
-        data = describe(manager, BotConfig.load(), _current_price())
+        db = get_database() if DATABASE_AVAILABLE else None
+        data = describe(manager, BotConfig.load(), _current_price(), db)
         return jsonify({"success": True, "pots_enabled": True, **data})
     except Exception as exc:
         logger.error("get_pot_strategies failed: %s", exc, exc_info=True)
@@ -805,7 +810,7 @@ def update_pot_strategy():
     Body: {"pot": "intraday", "changes": {key: value in display units}, "confirm": true}.
     Without confirm it only checks and returns the before/after list.
     """
-    from app.api.pot_settings import plan_changes, describe
+    from app.api.pot_settings import plan_changes, describe, remember_undo
     from config import BotConfig
     manager = _pot_manager()
     if manager is None:
@@ -829,7 +834,11 @@ def update_pot_strategy():
         pot = manager.pots[body["pot"]]
         logger.warning("Pot settings changed (%s): %s", pot.label,
                        ", ".join(f"{c['key']} {c['before']} -> {c['after']}" for c in plan))
-        fresh = describe(manager, BotConfig.load(), _current_price())
+        try:
+            remember_undo(db, pot, plan)
+        except Exception as exc:  # noqa: BLE001 - the change itself is saved
+            logger.warning("Could not keep undo for pot %s: %s", pot.name, exc)
+        fresh = describe(manager, BotConfig.load(), _current_price(), db)
         now = next((p for p in fresh["pots"] if p["name"] == pot.name), None)
         # Read back what the running bot uses now
         live = {f["key"]: f["value"] for f in (now or {}).get("settings", [])}
@@ -841,3 +850,45 @@ def update_pot_strategy():
     except Exception as exc:
         logger.error("update_pot_strategy failed: %s", exc, exc_info=True)
         return jsonify({"success": False, "error": str(exc)}), 500
+
+
+@strategies_bp.route("/api/pot-strategies/preset", methods=["POST"])
+@limiter.limit("20 per minute")
+@require_auth
+def pot_strategy_preset():
+    """Save the settings a pot uses now as "my settings", or forget them.
+
+    Body: {"pot": "intraday", "action": "save" | "forget"}. Changes no
+    setting: loading a preset fills the form, and applying it goes through
+    /api/pot-strategies/update like any other change.
+    """
+    from app.api.pot_settings import save_mine, forget_mine, describe
+    from config import BotConfig
+    manager = _pot_manager()
+    if manager is None:
+        return jsonify({"success": False, "error": "Money pots are off"}), 400
+    if not DATABASE_AVAILABLE:
+        return jsonify({"success": False, "error": "Database not available"}), 503
+    body = request.get_json(silent=True) or {}
+    action, name = body.get("action"), body.get("pot")
+    if name not in manager.pots:
+        return jsonify({"success": False, "error": "unknown pot"}), 400
+    db = get_database()
+    try:
+        if action == "save":
+            save_mine(manager, BotConfig.load(), db, name)
+            message = "Saved its settings in use now as yours"
+        elif action == "forget":
+            if not forget_mine(db, name):
+                return jsonify({"success": False, "error": "No saved settings to forget"}), 404
+            message = "Forgot your saved settings"
+        else:
+            return jsonify({"success": False, "error": "action must be save or forget"}), 400
+    except ValueError as exc:
+        return jsonify({"success": False, "error": str(exc)}), 400
+    except Exception as exc:
+        logger.error("pot_strategy_preset failed: %s", exc, exc_info=True)
+        return jsonify({"success": False, "error": str(exc)}), 500
+    fresh = describe(manager, BotConfig.load(), _current_price(), db)
+    pot = next((p for p in fresh["pots"] if p["name"] == name), None)
+    return jsonify({"success": True, "message": message, "pot": pot})

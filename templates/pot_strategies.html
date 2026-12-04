@@ -49,6 +49,11 @@
     color: var(--text-primary); font-weight: 600; cursor: pointer; font-size: 0.85rem; }
   .ps-btn.primary { background: rgba(255,193,7,0.15); border-color: rgba(255,193,7,0.55); color: #ffd54f; }
   .ps-btn:disabled { opacity: 0.45; cursor: default; }
+  .ps-presets { display: flex; align-items: center; gap: 0.45rem; flex-wrap: wrap; margin: 0.2rem 0 0.6rem; }
+  .ps-presets-label { font-size: 0.72rem; font-weight: 700; letter-spacing: 0.06em; text-transform: uppercase; color: var(--text-secondary); margin-right: 0.15rem; }
+  .ps-btn.sm { padding: 0.32rem 0.7rem; font-size: 0.8rem; }
+  .ps-btn.link { background: none; border-color: transparent; color: var(--text-secondary); text-decoration: underline; padding-left: 0.3rem; padding-right: 0.3rem; }
+  .ps-preset-note { margin: 0 0 0.5rem; font-size: 0.78rem; color: var(--text-secondary); line-height: 1.45; max-width: 52rem; }
   .ps-msg { font-size: 0.85rem; }
   .ps-msg.ok { color: var(--accent-green); } .ps-msg.err { color: var(--accent-red); }
   .ps-note { color: var(--text-secondary); font-size: 0.8rem; line-height: 1.5; }
@@ -170,10 +175,11 @@
         <ul class="ps-rules">${p.rules.map(r => `<li>${esc(r)}</li>`).join('')}</ul></div>
       ${p.now && p.now.length ? `<div class="ps-section"><h3>Right now</h3><div class="ps-now">${p.now.map(n => `<span>${esc(n)}</span>`).join('')}</div></div>` : ''}
       ${rows ? `<div class="ps-section"><h3>Settings it trades with</h3>
+        ${presetBar(p)}
         <table class="ps-table"><tbody>${rows}</tbody></table>
         <div class="ps-actions">
           <button type="button" class="ps-btn primary" data-save="${p.name}" disabled>Review changes…</button>
-          <button type="button" class="ps-btn" data-reset="${p.name}" disabled>Undo</button>
+          <button type="button" class="ps-btn" data-reset="${p.name}" disabled title="Put the form back to the settings in use now">Discard edits</button>
           ${p.backtest ? `<button type="button" class="ps-btn" data-backtest="${p.name}" title="Run this strategy alone on past prices with the values above (including changes you haven't applied)">Backtest these settings</button>` : ''}
           <span class="ps-msg" id="msg-${p.name}" aria-live="polite"></span>
         </div>
@@ -181,6 +187,63 @@
           ? 'It holds BTC now: that purchase keeps the stop and target it got when it bought. New settings apply from the next check (a changed sell rule can sell at that check).'
           : 'New settings apply from the next hourly check.'}</p></div>` : ''}
     </section>`;
+  }
+
+  // Presets only fill the form; "Review changes…" then shows before/after and applies
+  function presetBar(p) {
+    const ps = p.presets;
+    if (!ps) return '';
+    const when = (t) => { try { return new Date(t).toLocaleString([], { month: 'short', day: 'numeric', hour: 'numeric', minute: '2-digit' }); } catch (e) { return ''; } };
+    const list = (vals) => p.settings.filter(f => f.key in vals).map(f => `${f.label}: ${fmt(vals[f.key], f)}`).join('\n');
+    const btn = (kind, text, tip, on = true) =>
+      `<button type="button" class="ps-btn sm" data-preset="${kind}" data-pot="${p.name}" ${on ? '' : 'disabled'} title="${esc(tip)}">${esc(text)}</button>`;
+    return `<div class="ps-presets">
+        <span class="ps-presets-label">Presets</span>
+        ${btn('defaults', 'Tested defaults', 'Fills in:\n' + list(ps.defaults.values))}
+        ${btn('saved', 'My settings', ps.saved ? `Saved ${when(ps.saved.at)}. Fills in:\n${list(ps.saved.values)}` : 'Nothing saved yet: use "Save current as mine"', !!ps.saved)}
+        ${btn('undo', 'Undo last change', ps.undo ? `Puts back what the last applied change replaced (${when(ps.undo.at)}):\n${list(ps.undo.values)}` : 'No change applied yet', !!ps.undo)}
+        <button type="button" class="ps-btn sm" data-mine="save" data-pot="${p.name}" title="Remember the settings in use now (not unsaved edits)${ps.saved ? '. Replaces your earlier saved settings' : ''}">Save current as mine</button>
+        ${ps.saved ? `<button type="button" class="ps-btn sm link" data-mine="forget" data-pot="${p.name}">Forget mine</button>` : ''}
+      </div>
+      ${ps.defaults.note ? `<p class="ps-preset-note"><b>Tested defaults:</b> ${esc(ps.defaults.note)} A preset only fills in the form: nothing changes until you review and apply.</p>` : ''}`;
+  }
+
+  function fillPreset(potName, kind) {
+    const pot = data.pots.find(p => p.name === potName);
+    const src = pot.presets && pot.presets[kind];
+    if (!src) return;
+    pot.settings.forEach(f => {
+      if (!(f.key in src.values)) return;
+      const el = document.getElementById(`f-${pot.name}-${f.key}`);
+      if (!el) return;
+      if (f.kind === 'bool') el.checked = !!src.values[f.key]; else el.value = src.values[f.key];
+    });
+    refreshButtons(potName);
+    const n = Object.keys(changesOf(potName).changes).length;
+    const name = { defaults: 'the tested defaults', saved: 'your saved settings', undo: 'the settings before the last change' }[kind];
+    const msg = document.getElementById(`msg-${potName}`);
+    msg.className = 'ps-msg' + (n ? '' : ' ok');
+    msg.textContent = n ? `Filled in ${name}: ${n} change${n > 1 ? 's' : ''} (highlighted). Review to apply, or Discard edits.`
+                        : `Already using ${name}.`;
+  }
+
+  async function mine(potName, action) {
+    const msg = document.getElementById(`msg-${potName}`);
+    try {
+      const r = await fetch('/api/pot-strategies/preset', {
+        method: 'POST', credentials: 'include', headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ pot: potName, action }),
+      });
+      const j = await r.json().catch(() => ({}));
+      if (!r.ok || !j.success) throw new Error(j.error || `HTTP ${r.status}`);
+      await load();
+      const m = document.getElementById(`msg-${potName}`);
+      m.className = 'ps-msg ok';
+      m.textContent = j.message + '.';
+    } catch (e) {
+      msg.className = 'ps-msg err';
+      msg.textContent = e.message;
+    }
   }
 
   function changesOf(potName) {
@@ -238,6 +301,8 @@
       refreshButtons(pot.name);
     }));
     grid.querySelectorAll('[data-save]').forEach(b => b.addEventListener('click', () => review(b.dataset.save)));
+    grid.querySelectorAll('[data-preset]').forEach(b => b.addEventListener('click', () => fillPreset(b.dataset.pot, b.dataset.preset)));
+    grid.querySelectorAll('[data-mine]').forEach(b => b.addEventListener('click', () => mine(b.dataset.pot, b.dataset.mine)));
     grid.querySelectorAll('[data-backtest]').forEach(b => b.addEventListener('click', () => backtest(b.dataset.backtest)));
     const sel = document.getElementById('add-strategy');
     const keep = sel.value;
@@ -334,6 +399,12 @@
       const pot = data.pots.find(p => p.name === potName);
       pending = { pot: potName, changes };
       const shared = [...new Set(j.changes.flatMap(c => c.also))];
+      // Every value after the change matches the tested defaults
+      const dv = pot.presets && pot.presets.defaults && pot.presets.defaults.values;
+      const isDefaults = !!dv && pot.settings.every(f => {
+        const c = j.changes.find(x => x.key === f.key);
+        return !(f.key in dv) || (c ? c.after : f.value) === dv[f.key];
+      });
       const unitOf = (c) => ({ unit: c.unit, kind: typeof c.after === 'boolean' ? 'bool' : 'num' });
       document.getElementById('ps-confirm-title').textContent = `Change settings for ${pot.label}?`;
       document.getElementById('ps-confirm-body').innerHTML = `
@@ -343,7 +414,8 @@
           <li><b>Real money.</b> ${esc(pot.label)} trades with these from the next hourly check.</li>
           ${shared.length ? `<li><b>Shared:</b> this also changes the ${esc(shared.join(' and '))} pot.</li>` : ''}
           ${pot.holding ? `<li>It holds BTC now. That purchase keeps its current stop and target; a changed sell rule can sell it at the next check.</li>` : ''}
-          <li>Not tested on past prices. To check first, cancel and <a href="/backtest">run a backtest</a> with these values.</li>
+          <li>${isDefaults ? 'These are the tested defaults: ' + esc(pot.presets.defaults.note)
+            : 'Not tested on past prices. To check first, cancel and <a href="/backtest">run a backtest</a> with these values.'}</li>
         </ul>`;
       document.getElementById('ps-confirm').showModal();
     } catch (e) {
