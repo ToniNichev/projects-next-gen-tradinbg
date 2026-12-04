@@ -95,6 +95,15 @@ def _manual_pot():
     return pots.get(POT_MANUAL)
 
 
+def _trade_cap(config) -> float:
+    """The smallest per-trade dollar limit automatic buys face (0 = none)."""
+    caps = [float(getattr(config, "max_single_trade_usd", 0) or 0)]
+    if getattr(config, "require_trade_confirmation", False):
+        caps.append(float(getattr(config, "confirmation_threshold_usd", 0) or 0))
+    caps = [c for c in caps if c > 0]
+    return min(caps) if caps else 0.0
+
+
 def _get_manual_trader_and_lock():
     """Trader for dashboard trades: the manual pot's, else the only one."""
     pot = _manual_pot()
@@ -226,6 +235,11 @@ def get_manual_status():
             "min_position_size": config.min_position_size,
             "max_position_size": config.max_position_size,
             "pot": "manual" if _manual_pot() is not None else None,
+            # The per-trade limit for automatic trades, and whether your
+            # Manual buys skip it (read-only: it is set in .env)
+            "trade_cap_usd": _trade_cap(config),
+            "manual_no_cap": bool(hasattr(trader, "_is_manual_buy") and _manual_pot() is not None
+                                  and str(getattr(trader, "pot", "") or "").rsplit("-", 1)[-1] == "manual"),
             # So the dashboard can say exactly what a buy or sell would do
             "plan": _trade_plan(price, config, trader),
         })
@@ -340,12 +354,17 @@ def manual_buy():
             base_amount = notional / price
             signal = _create_manual_signal("bullish", price, position_size, config)
 
+            if hasattr(trader, "last_refusal"):
+                trader.last_refusal = None
             trade = trader.execute_market_buy(amount=base_amount, signal=signal)
             if not trade:
+                why = getattr(trader, "last_refusal", None)
                 return jsonify({
-                    "error": "Trade execution failed (see server logs for "
-                             "validation reason; check balance, min notional, "
-                             "daily limits, max single-trade cap)."
+                    "error": (f"Not bought: {why}" if why else
+                              "Trade execution failed (see server logs for "
+                              "validation reason; check balance, min notional, "
+                              "daily limits, max single-trade cap)."),
+                    "reason": why,
                 }), 400
 
             _sync_state_after_trade(trader, trade)

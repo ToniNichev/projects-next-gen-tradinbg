@@ -5531,7 +5531,7 @@
           ${b.tp ? mtRow('If BTC rises to the target', `${fmtUsd(b.tp)} <em class="positive">${sgn(b.tpResult)}</em>`, 'the bot sells automatically there') : ''}
           ${mtRow('Each 1% BTC move', '±' + usdS(b.perPct))}
           <div class="modal-note">Buys right away at the market price with the Manual pot's cash only.
-            You can sell any time with Sell all.${realMoneyNote()}</div>`;
+            You can sell any time with Sell all.${capNote(manualTradingStatus, b.spend)}${realMoneyNote()}</div>`;
         if (b.tooSmall) {
           modalBody = `<div class="mt-warn">${usdS(orderValue)} is under the exchange's
             ${fmtUsd(planOf(manualTradingStatus).min_order_usd || 1)} minimum; the order would be refused.
@@ -5543,6 +5543,16 @@
         document.getElementById('confirmation-modal').classList.add('show');
       }
       
+      // The per-trade limit (set in .env, read-only here): your Manual buys skip it
+      function capNote(st, spend) {
+        const cap = Number(st && st.trade_cap_usd) || 0;
+        if (!cap) return '';
+        if (st.manual_no_cap) return `<div style="margin-top:0.5rem">No per-trade limit on your Manual buys. The automatic pots stay at ${fmtUsd(cap, 0)} max per trade.</div>`;
+        return spend > cap
+          ? `<div class="mt-warn" style="margin-top:0.6rem">Over the ${fmtUsd(cap, 0)} per-trade limit: this buy would be refused. Pick a smaller size.</div>`
+          : `<div style="margin-top:0.5rem">Per-trade limit: ${fmtUsd(cap, 0)}.</div>`;
+      }
+
       // Real-money warning for the confirm boxes (from the Money Pots panel)
       function realMoneyNote() {
         return window.__potsRealMoney

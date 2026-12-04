@@ -1289,6 +1289,13 @@ class LiveTrader:
     # Pre-Trade Validation
     # =========================================================================
     
+    def _is_manual_buy(self, signal) -> bool:
+        """A buy from the dashboard's Manual Trading panel on the Manual pot."""
+        info = getattr(signal, "info", None) or {}
+        pot = str(getattr(self, "pot", "") or "")
+        return (info.get("manual_trade") is True and info.get("source") == "dashboard"
+                and pot.rsplit("-", 1)[-1] == "manual")
+
     def validate_trade(
         self,
         side: str,
@@ -1297,6 +1304,7 @@ class LiveTrader:
         *,
         is_closing_sell: bool = False,
         is_emergency_close: bool = False,
+        is_manual: bool = False,
     ) -> tuple[bool, str]:
         """
         Validate trade before execution.
@@ -1322,6 +1330,12 @@ class LiveTrader:
                 fires while ``self.emergency_stop`` is already True. Balance
                 and minimum-size checks still apply in all cases since those
                 reflect what the exchange will actually accept.
+            is_manual: True only for a buy you confirmed yourself in the
+                dashboard's Manual Trading panel (the Manual pot). Skips the
+                max-single-trade cap and the confirmation threshold: both exist
+                to stop an unattended strategy from sizing a buy wrong, and the
+                Manual pot can only spend the cash you moved into it. Every
+                other check still applies.
 
         Returns:
             (is_valid, error_message)
@@ -1391,7 +1405,7 @@ class LiveTrader:
         if notional < min_notional:
             return False, f"Notional ${notional:.2f} below minimum ${min_notional:.2f}"
 
-        if not bypass_entry_gates:
+        if not bypass_entry_gates and not is_manual:
             # Hard cap on single-trade USD size. Documented in env.example as
             # BOT_MAX_SINGLE_TRADE_USD. Enforced here so that automated signals
             # cannot ever submit an order larger than the operator-configured
@@ -1469,8 +1483,10 @@ class LiveTrader:
         # Round amount to exchange precision
         amount = self.round_amount(amount)
         
-        # Validate trade
-        is_valid, error_msg = self.validate_trade('buy', amount, current_price)
+        # Validate trade (a buy you confirmed in Manual Trading skips the
+        # per-trade caps meant for unattended strategies)
+        is_valid, error_msg = self.validate_trade('buy', amount, current_price,
+                                                  is_manual=self._is_manual_buy(signal))
         if not is_valid:
             self.logger.warning(f"Trade validation failed: {error_msg}")
             self.last_refusal = error_msg
